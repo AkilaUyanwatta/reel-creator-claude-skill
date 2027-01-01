@@ -11,6 +11,8 @@ uv run --no-project --with pillow python -I "$R" build "<folder>" --cuts a.json 
 ## 1. Skim
 Ask how many reels they want and who they're for, unless they've said. Run `skim`, in the background for anything over about 20 minutes. `--prompt "names, places"` helps with spelling, `--no-speech` skips the transcript. Then read the transcript and every sheet.
 
+**If it says LOW-QUALITY SOURCE, sort that out first.** People often hand over the uploaded copy. Ask for the master, or look for a larger export near it and offer that. Before swapping files, compare frames and sound at several points: another export can have different cuts, colors or sound mix, or sound that is slightly out of step.
+
 - Frames are several seconds apart, so short visual moments can be missed. Ask the user if they remember any.
 - "Louder" moments may be laughter, applause, a chorus or a knocked microphone. They're places to look, not proof.
 - **If it says the transcript is unreliable, don't pick from it.** Even without the warning, singing and less common languages can produce fluent nonsense, so compare it with the pictures. Ask for a list of songs or topics with rough times, and the lyrics. For music, pauses and loud moments help find where songs change. With the lyrics, `lyrics.py align` (see [subtitle-video.md](subtitle-video.md)) gives exact times for every line, which are the safest places to cut.
@@ -52,7 +54,9 @@ One file per reel, such as `reel/work/long/<video>/cuts_Mistake.json`:
 
 Set `fps` to the video's own rate, rounded. Several cuts let you tighten it by removing pauses and detours. Give all the files to one `build`. Read each `check_<name>.jpg`: faces inside the frame, nothing cut off.
 
+Once they're happy with the cuts, run `build` again with `--full` for full-size videos. A 4:5 crop from 1080p enlarges the picture 1.25 times and 9:16 about 1.8 times, so 4K footage looks much better.
+
 Give the user one `open` command per preview. They import the timelines they like (SKILL.md, step 3) and can adjust the crop in Resolve's Inspector.
 
 ## 5. Finish each one
-After they export, subtitle it with [subtitle-video.md](subtitle-video.md). Use the words from the transcript as the lyrics, corrected by the user first. Then follow "Before they post" for each reel, with a different caption every time. Suggest spacing them out over days, strongest first.
+After they export, or from the `--full` video, subtitle it with [subtitle-video.md](subtitle-video.md). Use the words from the transcript as the lyrics, corrected by the user first. Then follow "Before they post" for each reel, with a different caption every time. Suggest spacing them out over days, strongest first.

@@ -29,7 +29,7 @@ uv run --no-project --with pillow python -I "$R" <command> "<footage folder>"
 | Command | Reads | Makes |
 |---|---|---|
 | `scan` | the videos | labelled frame sheets, likely speech |
-| `build` | `work/cuts.json` | Resolve timeline (`.fcpxml`), preview, check sheet |
+| `build` | `work/cuts.json` | Resolve timeline (`.fcpxml`), preview, check sheet; `--full` adds a full-size, high-quality video |
 | `skim`, `look` | one long video | see `guides/long-video.md` |
 | `resolve` | the saved Resolve project | `work/edit.json`: the user's real cuts and voice clips |
 | `hints` | `work/edit.json`, `work/hints.json` | read-along video, hints `.srt` |
@@ -83,6 +83,8 @@ Write `work/cuts.json`:
   {"file": "PXL_001.mp4", "in": 0.3, "out": 1.8, "note": "Hook: mirror"}
 ]}
 ```
+
+The preview is small and compressed, so say so, or it gets mistaken for the result. Once they approve the cuts, add `--full` for a version they can post or subtitle without Resolve. If `build` says LOW-QUALITY SOURCE, stop and ask for a better export first: no setting can bring back lost detail.
 
 Use a new `name` for each version. Run `build`, then **read `work/check.jpg`** before telling the user anything: confirm each cut shows the moment you meant.
 

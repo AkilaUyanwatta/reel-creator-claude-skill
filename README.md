@@ -10,7 +10,7 @@ Claude looks through the footage, builds timelines and times the text. You make 
 |---|---|---|
 | 1. Look | Samples frames from every clip and checks for speech | Put your videos in a folder |
 | 2. Choose | Suggests cuts, lists what it skipped and why, flags privacy issues | Approve or change them |
-| 3. Build | Makes a Resolve timeline (`.fcpxml`) and a preview | Import, edit and save |
+| 3. Build | Makes a Resolve timeline (`.fcpxml`), a quick preview and, if you want, a full-quality video | Import, edit and save |
 | 4. Hints | Reads your saved edit and writes timed voiceover lines | Record your voice |
 | 5. Captions | Matches captions to what you said | Check the wording |
 | 6. Style | Renders animated captions as a transparent video | Add them on top and export |
@@ -82,6 +82,7 @@ Everything it makes goes in a `reel` folder next to your videos.
 - **Privacy:** transcription runs on your Mac. Sampled frames and transcripts go to Claude as part of the chat.
 - **Stills, not motion:** Claude judges clips from two frames per second, so check the timing yourself.
 - **Resolve updates:** reading your edit relies on Resolve's internal project format, which may change. If it does, export the timeline as FCPXML instead.
+- **Quality:** previews are small and compressed on purpose. Start from your best export, because the skill warns about heavily compressed video but can't repair it.
 - **Previews:** colors aren't accurate for HDR clips, and titles, zooms and effects added in Resolve don't appear.
 
 ## License

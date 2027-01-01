@@ -47,8 +47,15 @@ def probe(f):
         rot = next((abs(int(x['rotation'])) for x in v.get('side_data_list', []) if 'rotation' in x), 0)
         if rot % 180 == 90: w, h = h, w
         a, b = v['avg_frame_rate'].split('/')
-        r.update(width=w, height=h, fps=round(int(a) / max(1, int(b)), 2), hdr=v.get('color_transfer') in ('arib-std-b67', 'smpte2084'))
+        r.update(width=w, height=h, fps=round(int(a) / max(1, int(b)), 2), hdr=v.get('color_transfer') in ('arib-std-b67', 'smpte2084'),
+                 codec=v['codec_name'], ten='10' in v.get('pix_fmt', ''), mbps=round(int(v.get('bit_rate') or d['format'].get('bit_rate') or 0) / 1e6, 1))
     return r
+
+def weak_source(name, i):
+    """Warn about heavy compression, which shows as smeared detail and blocky shadows and can't be undone."""
+    need = {'h264': .08, 'hevc': .045, 'vp9': .045, 'av1': .035}.get(i['codec']); px = i['width'] * i['height'] * max(1, i['fps'])
+    if need and i['mbps'] and i['mbps'] * 1e6 / px < need:
+        print(f"LOW-QUALITY SOURCE: {name} is only {i['mbps']} Mbps for {i['width']}x{i['height']}. Ask for a better export or the original project before going on.")
 
 def start_tc(f):
     """Start timecode in seconds. Cameras and Resolve exports often begin at 01:00:00:00, and Resolve matches clips by it."""
@@ -187,7 +194,7 @@ def cmd_skim(a):
         jobs = [e.submit(f) for f in (speech, level, quiet)]; shots = grab_at(v, times, d / 'frames'); _, lv, gaps = (j.result() for j in jobs)
     sheets = label_sheets(shots, d / 'skim.jpg', 10, 6, clock)
 
-    print(f"{v.name}  {clock(dur)}  {i['width']}x{i['height']}  {i['fps']}fps{'  HDR' if i['hdr'] else ''}  one frame every {step:.1f}s")
+    print(f"{v.name}  {clock(dur)}  {i['width']}x{i['height']}  {i['fps']}fps{'  HDR' if i['hdr'] else ''}  one frame every {step:.1f}s"); weak_source(v.name, i)
     if lv:
         s3 = [sum(lv[max(0, k - 1):k + 2]) / len(lv[max(0, k - 1):k + 2]) for k in range(len(lv))]; rise = []
         for k, x in enumerate(s3): near = sorted(s3[max(0, k - 30):k + 31]); rise.append((x - near[len(near) // 2], k))
@@ -295,9 +302,24 @@ def cmd_build(a):
     for p in a.cuts or [None]:
         cfg = load(p or work / 'cuts.json')
         if p: print(f"\n=== {cfg['name']}")
-        build_one(src, out, work, cfg, work / (f"check_{cfg['name']}.jpg" if p else 'check.jpg'))
+        build_one(src, out, work, cfg, work / (f"check_{cfg['name']}.jpg" if p else 'check.jpg'), a.full)
 
-def build_one(src, out, work, cfg, check):
+def full_video(src, out, cfg, info):
+    """Full-size cut straight from the source files: one encode, so nothing is lost to the preview."""
+    if any(i['hdr'] for i in info.values()): return print('HDR footage: no full-quality file, because converting it here would spoil the colors. Export from Resolve instead.')
+    F = cfg['fps']; W, H = cfg.get('width', 1080), cfg.get('height', 1920); rows, _ = frames_of(cfg); ins, g = [], []; ten = any(i['ten'] for i in info.values())
+    for k, (c, s, n, _) in enumerate(rows):
+        f = src / c['file']; x = c.get('x'); ins += ['-ss', f'{s / F:.4f}', '-t', f'{n / F + 1:.4f}', '-i', f]
+        pan = f"'max(0,min(iw-ow,iw*{.5 if x is None else float(x)}-ow/2))':(ih-oh)/2"
+        g.append(f'[{k}:v:0]fps={F}:start_time=0,scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H}:{pan},setsar=1,tpad=stop_mode=clone:stop=5,trim=end_frame={n},setpts=PTS-STARTPTS,format={"yuv420p10le" if ten else "yuv420p"}[v{k}]')
+        g.append((f'[{k}:a:0]aresample=48000,' if info[f.name]['audio'] else 'anullsrc=r=48000:cl=stereo,') + f'aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample={round(n * 48000 / F)},asetpts=PTS-STARTPTS[a{k}]')
+    g.append(''.join(f'[v{k}][a{k}]' for k in range(len(rows))) + f'concat=n={len(rows)}:v=1:a=1[v][a]')
+    p = fresh(out / f"{cfg['name']}_full.mp4"); enc = ['-c:v', 'libx265', '-x265-params', 'log-level=error', '-tag:v', 'hvc1', '-crf', 16] if ten else ['-c:v', 'libx264', '-crf', 15]
+    ff(*ins, '-filter_complex', ';'.join(g), '-map', '[v]', '-map', '[a]', *enc, '-preset', 'medium', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-c:a', 'aac', '-b:a', '320k', '-movflags', '+faststart', p)
+    up = max(max(W / info[(src / c['file']).name]['width'], H / info[(src / c['file']).name]['height']) for c in cfg['cuts'])
+    print(f'FULL QUALITY: {p}' + (f'  (the crop enlarges the picture {up:.2f}x, so it will look a little soft)' if up > 1.15 else ''))
+
+def build_one(src, out, work, cfg, check, full=False):
     F = cfg['fps']
     W, H = cfg.get('width', 1080), cfg.get('height', 1920)
     rows, total = frames_of(cfg); assets, clips, fmts = {}, [], {}; sec = lambda x: f'{x.numerator}/{x.denominator}s' if x else '0s'
@@ -338,6 +360,8 @@ def build_one(src, out, work, cfg, check):
     print(f'\nNOT USED ({len(skipped)}) - tell the user:', ', '.join(skipped) or 'none')
     odd = [f'{f.name} ({p["fps"]} fps)' for _, f, _, p, _ in assets.values() if abs(p['fps'] - F) > .2]
     if odd: print('Uneven frame rate, cuts may shift slightly in Resolve:', ', '.join(odd))
+    for _, f, _, p, _ in assets.values(): weak_source(f.name, p)
+    if full: full_video(src, out, cfg, {n: x[3] for n, x in assets.items()})
     print(f'\n{xml}\n{pv}\nCHECK: {check} (first, middle, last frame of each cut)')
 
 
@@ -543,7 +567,7 @@ if __name__ == '__main__':
         p = S.add_parser(name, help=(fn.__doc__ or '').split('\n')[0]); p.add_argument('folder'); p.set_defaults(fn=fn)
         for o, k in opts: p.add_argument(o, **k)
     add('scan', cmd_scan, ('--no-speech', {'action': 'store_true'}))
-    add('build', cmd_build, ('--cuts', {'nargs': '+'}))
+    add('build', cmd_build, ('--cuts', {'nargs': '+'}), ('--full', {'action': 'store_true', 'help': 'also make a full-size, high-quality video'}))
     add('resolve', cmd_resolve, ('--project', {}), ('--timeline', {}))
     add('hints', cmd_hints, ('--cuts', {}))
     add('voice', cmd_voice, ('--file', {}), ('--prompt', {}))
