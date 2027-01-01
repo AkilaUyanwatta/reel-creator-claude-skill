@@ -11,11 +11,18 @@ uv run --no-project --with pillow python -I "$R" build "<folder>" --cuts a.json 
 ## 1. Skim
 Ask how many reels they want and who they're for, unless they've said. Run `skim`, in the background for anything over about 20 minutes. `--prompt "names, places"` helps with spelling, `--no-speech` skips the transcript. Then read the transcript and every sheet.
 
-**If it says LOW-QUALITY SOURCE, sort that out first.** People often hand over the uploaded copy. Ask for the master, or look for a larger export near it and offer that. Before swapping files, compare frames and sound at several points: another export can have different cuts, colors or sound mix, or sound that is slightly out of step.
+**If it says LOW-QUALITY SOURCE, sort that out first.** People often hand over the uploaded copy. Ask for the master, or look for a larger export near it and offer that. Before swapping files, compare them, because another export can have different cuts, colors or sound:
+
+```bash
+uv run --no-project --with numpy python -I "$HOME/.claude/skills/reel-maker/scripts/compare.py" "<better picture>" "<approved version>" [--join "<new file>.mov"]
+```
+
+It says whether the edits match, and whether the sound is the same mix and in step with the picture. `--join` puts the first file's picture with the second's sound without re-compressing either. Save the new file beside the original video, not inside `reel/`. Colors can still differ, so look at both and tell the user.
 
 - Frames are several seconds apart, so short visual moments can be missed. Ask the user if they remember any.
 - "Louder" moments may be laughter, applause, a chorus or a knocked microphone. They're places to look, not proof.
-- **If it says the transcript is unreliable, don't pick from it.** Even without the warning, singing and less common languages can produce fluent nonsense, so compare it with the pictures. Ask for a list of songs or topics with rough times, and the lyrics. For music, pauses and loud moments help find where songs change. With the lyrics, `lyrics.py align` (see [subtitle-video.md](subtitle-video.md)) gives exact times for every line, which are the safest places to cut.
+- **If it says the transcript is unreliable, don't pick from it.** Even without the warning, singing and less common languages can produce fluent nonsense, so compare it with the pictures. Ask for a list of songs or topics with rough times.
+- **For songs, ask for the lyrics now, not after cutting.** Time them on the long video with `lyrics.py align --start --end`, one song at a time (see [subtitle-video.md](subtitle-video.md)). `look` then uses those times for clean cut points, and every reel can reuse them. If lyrics arrive in a different order than the reels, match them by which fits the sound, and say so. Without lyrics, pauses and loud moments only hint at where songs change.
 
 ## 2. Suggest reels
 Show a ranked table, more than they asked for so they can choose: working title, start–end, opening line or image, why it stands alone, and any worry. Good candidates:
@@ -40,7 +47,7 @@ Run `look` and read every sheet. Then set exact times:
 
 - Start and end inside one of the listed gaps, about 0.1 s before the first word and 0.3 s after the last. For music use the pauses, and ask the user to check, since a sung line may carry over.
 - "Picture changes" are camera switches. Avoid starting or ending within a few frames of one, and split the reel there if the crop needs to move.
-- **Crop:** wide video loses about two thirds of its width in a vertical frame. The ruler under each frame runs from 0 to 1. Set `x` to where the subject's face is. Nothing tracks movement, so check the subject stays in place through the whole cut. If two people matter at once, cut between them, or suggest a 4:5 reel (`"width": 1080, "height": 1350`).
+- **Crop:** wide video loses about two thirds of its width in a vertical frame. The ruler under each frame runs from 0 to 1. Set `x` to where the subject's face is. Nothing tracks movement. Once the cuts file is written, check it before building with `look "<video>" --crop cuts_a.json cuts_b.json`, which draws each crop on the full frame. No face should touch a red line at any point in the cut. If two people matter at once, cut between them, or suggest a 4:5 reel (`"width": 1080, "height": 1350`).
 
 ## 4. Build
 One file per reel, such as `reel/work/long/<video>/cuts_Mistake.json`:
@@ -59,4 +66,6 @@ Once they're happy with the cuts, run `build` again with `--full` for full-size 
 Give the user one `open` command per preview. They import the timelines they like (SKILL.md, step 3) and can adjust the crop in Resolve's Inspector.
 
 ## 5. Finish each one
-After they export, or from the `--full` video, subtitle it with [subtitle-video.md](subtitle-video.md). Use the words from the transcript as the lyrics, corrected by the user first. Then follow "Before they post" for each reel, with a different caption every time. Suggest spacing them out over days, strongest first.
+After they export, or from the `--full` video, subtitle it with [subtitle-video.md](subtitle-video.md). If the words were timed on the long video, don't align again: use `carry` to bring the times over. It lists any word a cut clips. For speech, use the transcript as the lyrics, corrected by the user first. Then follow "Before they post" for each reel, with a different caption every time. Suggest spacing them out over days, strongest first.
+
+**Several reels, if the user asks for subagents:** settle the timing, style and crops yourself first and show stills. Then give one subagent per reel the exact commands and checks: size, frame count, sound copied exactly, one still per caption, and the last frame. Each should touch only its own files, render one shape at a time, and report what it didn't check. Don't start subagents unless asked.

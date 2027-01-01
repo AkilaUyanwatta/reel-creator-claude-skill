@@ -23,7 +23,7 @@ Before you post, it also checks the export (size, frame rate, light, slow start)
 
 Give Claude one long recording, such as a podcast, interview, talk or performance. It skims the whole thing, suggests moments that work on their own, looks closely at the ones you pick, and builds a vertical Resolve timeline and preview for each.
 
-It works best with clear speech. For music, or languages the transcription handles badly, give it a list of songs or topics with rough times. The vertical crop stays where it's set and doesn't follow movement.
+It works best with clear speech. For music, or languages the transcription handles badly, give it the lyrics and a list of songs with rough times, so it can cut between lines. If you have several exports, it can check that they line up and combine the best picture with the right sound. The vertical crop stays where it's set and doesn't follow movement.
 
 ## Subtitle a finished video
 
@@ -33,7 +33,7 @@ Already have an exported video and its lyrics or script? Give Claude both. It ma
 - a transparent overlay for Resolve
 - an `.srt` file
 
-It works with singing, any frame size, and scripts such as Sinhala, Tamil, Hindi and Arabic. Words can change color or fill as they're sung, and progress bars can run along any edge.
+It works with singing, any frame size, and scripts such as Sinhala, Tamil, Hindi and Arabic. It can also make a tall 9:16 version with a blurred background, and brighten dark footage. Words can change color or fill as they're sung, and progress bars can run along any edge.
 
 ## Requirements
 

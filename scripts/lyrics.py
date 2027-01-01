@@ -2,6 +2,7 @@
 
 align  <video> --lyrics lines.json   word timings, by matching the known text to the audio
 render <video>                       subtitled video, transparent overlay (.mov) and .srt
+carry  <reel> --words W --cuts C     bring word times from the long video into a reel cut from it
 check  <video>                       is a finished video ready to post: size, frame rate, light, slow start
 Run with no options for the style the user is likely to want; see --help for the rest.
 """
@@ -115,7 +116,52 @@ def cmd_align(a):
     print(f'\n{p}')
 
 
+# ---------- carry
+
+def cmd_carry(a):
+    """Word times from the long video + the reel's cuts.json -> work/<reel>.words.json"""
+    v, out, work = dirs(a.video); cfg = json.loads(Path(a.cuts).read_text(encoding='utf-8')); F = cfg['fps']; segs = []; t = 0
+    for c in cfg['cuts']:  # neighbouring cuts that only change the crop count as one stretch
+        s, e = round(c['in'] * F), round(c['out'] * F)
+        if segs and segs[-1][3] == c['file'] and segs[-1][1] == s: segs[-1][1] = e
+        else: segs.append([s, e, t, c['file']])
+        t += e - s
+    if len({c['file'] for c in cfg['cuts']}) > 1: sys.exit('These cuts use several videos; align the finished reel instead')
+    if abs(t / F - probe(v)['n'] / float(probe(v)['fps'])) > .2: sys.exit(f'{v.name} is not the length of these cuts ({t / F:.2f}s). Wrong cuts file?')
+    caps, clipped = [], []
+    for s, e, at, _ in segs:
+        s, e, at = s / F, e / F, at / F
+        for c in json.loads(Path(a.words).read_text(encoding='utf-8')):
+            ws = [w for w in c['words'] if w['start'] < e and w['end'] > s]
+            clipped += [f"{w['word']} ({w['start']:.2f}-{w['end']:.2f}s in the long video)" for w in ws if w['start'] < s - .02 or w['end'] > e + .02]
+            new = [{**w, 'start': round(max(w['start'], s) - s + at, 2), 'end': round(min(w['end'], e) - s + at, 2)} for w in ws]
+            if new: caps.append({'start': new[0]['start'], 'end': round(min(c['end'] if ws[-1] is c['words'][-1] else ws[-1]['end'], e) - s + at, 2), 'words': new})
+    if not caps: sys.exit('No words fall inside these cuts')
+    p = work / f'{v.stem}.words.json'; p.write_text(json.dumps(caps, ensure_ascii=False, indent=1), encoding='utf-8')
+    for c in caps: print(f"{c['start']:6.2f}-{c['end']:6.2f}  {' '.join(w['word'] for w in c['words'])}")
+    if clipped: print('\nCUT OFF, move the cut:', '; '.join(clipped))
+    print(f'\n{p}')
+
+
 # ---------- render
+
+SHAPES = {'9:16': (9, 16), '4:5': (4, 5), '1:1': (1, 1)}
+
+def canvas(w, h, shape):
+    """Size that holds the whole picture in the wanted shape, without shrinking it."""
+    if not shape: return w, h
+    a, b = SHAPES[shape]
+    if abs(w * b - h * a) < .01 * w * b: return w, h
+    return (w, round(w * b / a / 2) * 2) if w * b > h * a else (round(h * a / b / 2) * 2, h)
+
+def base_graph(w, h, W, H, brighten, pre=''):
+    """[0:v] -> [b]: brightened picture, with a blurred, darker copy of itself behind when the shape changes."""
+    v = '(clip(val,minval,maxval)-minval)/(maxval-minval)'
+    g = f'[0:v]{pre}crop={w}:{h}:0:0,setsar=1' + (f",lutyuv=y='minval+(maxval-minval)*({v}+{brighten}*{v}*(1-{v}))'" if brighten else '')
+    if (w, h) == (W, H): return g + '[b]'
+    sw, sh = W // 6 * 2, H // 6 * 2
+    return g + (f',split[p][q];[q]scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={sw}:{sh},gblur=sigma={sw / 22:.1f},scale={W}:{H}:flags=bicubic,setsar=1,'
+                f"lutyuv=y='minval+(val-minval)*0.7',noise=c0s=3:c0f=t[bg];[bg][p]overlay={(W - w) // 2}:{(H - h) // 2}:format=auto[b]")
 
 class Text:
     """Drawn by macOS, which joins letters correctly in every script it has a font for."""
@@ -155,10 +201,10 @@ class Text:
     def draw(s, ws, pos, color):
         from PIL import Image, ImageFilter
         u = s.size / 76; sh = Image.new('L', (s.W, s.BH), 0)
-        for w, (x, y, *_) in zip(ws, pos): sh.paste(255, (0, 0), s.mask(x, y + 4 * u, w, 7 * u))
-        im = Image.new('RGBA', (s.W, s.BH), (0, 0, 0, 0)); im.putalpha(sh.filter(ImageFilter.GaussianBlur(9 * u)).point(lambda v: int(v * .75)))
+        for w, (x, y, *_) in zip(ws, pos): sh.paste(255, (0, 0), s.mask(x, y + 4 * u, w, 9 * u))
+        im = Image.new('RGBA', (s.W, s.BH), (0, 0, 0, 0)); im.putalpha(sh.filter(ImageFilter.GaussianBlur(9 * u)).point(lambda v: min(235, int(v * 1.05))))  # strong enough for white clothes
         for w, (x, y, *_) in zip(ws, pos):
-            for sw, col in ((2 * u, (20, 20, 20)), (0, color)):
+            for sw, col in ((2.6 * u, (16, 16, 16)), (0, color)):
                 l = Image.new('RGBA', im.size, col + (0,)); l.putalpha(s.mask(x, y, w, sw)); im = Image.alpha_composite(im, l)
         return im
 
@@ -172,9 +218,17 @@ def parse_bars(spec):
     return bars
 
 def cmd_render(a):
+    """Subtitled video in one or more shapes"""
+    shapes = [s.strip() for s in a.shape.split(',')] if a.shape else [None]
+    if any(s and s not in SHAPES for s in shapes): sys.exit(f'Shapes: {", ".join(SHAPES)}')
+    if not 0 <= a.brighten <= 1: sys.exit('--brighten goes from 0 to 1')
+    for s in shapes: render_one(a, s)
+
+def render_one(a, shape):
     """words.json -> subtitled video, transparent overlay, .srt (or --test stills, --sample seconds)"""
     from PIL import Image, ImageColor
-    v, out, work = dirs(a.video); info = probe(v); W, H, F, N = info['w'], info['h'], info['fps'], info['n']; fps = float(F)
+    v, out, work = dirs(a.video); info = probe(v); w0, h0, F, N = info['w'], info['h'], info['fps'], info['n']; fps = float(F); W, H = canvas(w0, h0, shape)
+    stem = v.stem + (f"_{shape.replace(':', 'x')}" if shape else '')
     p = Path(a.words) if a.words else work / f'{v.stem}.words.json'
     if not p.exists(): sys.exit(f'Run align first: no {p}')
     caps = json.loads(p.read_text(encoding='utf-8')); hot = ImageColor.getrgb(a.color)[:3]; bars = parse_bars(a.bars)
@@ -182,6 +236,7 @@ def cmd_render(a):
     T = Text(W, size, a.font, ' '.join(w['word'] for c in caps for w in c['words'])); Y0 = round(H * pos_y) - T.BH // 2; cache = {}
     for c, nx in zip(caps, caps[1:]):
         if nx['start'] < c['end']: c['end'] = nx['start']
+    if caps[-1]['end'] > N / fps - .6: caps[-1]['end'] = N / fps + 1  # stay fully lit to the last frame, in case a player pauses there
     for c in caps:
         if c['end'] <= c['start']: sys.exit(f'Captions overlap or are out of order at {c["start"]}s')
         T.layout([w['word'] for w in c['words']])  # fail before rendering, not halfway through
@@ -225,12 +280,12 @@ def cmd_render(a):
         return z
 
     if a.test:
-        def still(i): return subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-ss', str(i / fps), '-i', str(v), '-frames:v', '1', '-vf', f'crop={W}:{H}:0:0', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], check=True, capture_output=True).stdout
-        pick = caps[::-(-len(caps) // 8)]; fr = [round((c['start'] + c['end']) / 2 * fps) for c in pick]; w = 480; h = round(H * w / W)
+        def still(i): return subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-ss', str(i / fps), '-i', str(v), '-filter_complex', base_graph(w0, h0, W, H, a.brighten), '-map', '[b]', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], check=True, capture_output=True).stdout
+        pick = caps[::-(-len(caps) // 8)]; fr = [min(N - 2, round((c['start'] + min(c['end'], N / fps)) / 2 * fps)) for c in pick]; w = 480; h = round(H * w / W)
         with ThreadPoolExecutor(4) as ex: raw = list(ex.map(still, fr))
         S = Image.new('RGB', (4 * w, -(-len(fr) // 4) * h))
         for i, (n, b) in enumerate(zip(fr, raw)): im = Image.frombytes('RGB', (W, H), b); o = overlay(n); im.paste(o, (0, 0), o); S.paste(im.resize((w, h)), (i % 4 * w, i // 4 * h))
-        q = work / 'check_lyrics.jpg'; S.save(q); return print(f'CHECK: {q}')
+        q = work / f"check_lyrics{'_' + shape.replace(':', 'x') if shape else ''}.jpg"; S.save(q); return print(f'CHECK: {q}')
 
     lo, hi, cut = 0, N, []
     if a.sample is not None: lo = min(N - 1, round(a.sample * fps)); hi = min(N, lo + round(5 * fps)); cut = ['-ss', str(lo / fps), '-t', str((hi - lo) / fps)]
@@ -240,13 +295,13 @@ def cmd_render(a):
     if not burn and a.sample is not None: sys.exit('No sample for HDR video; use --test')
     g = '[1:v]scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le' + (',split[a][m]' if burn and mov else '[a]' if burn else '[m]'); cmd = []
     if burn:
-        t = fresh((work / f'{v.stem}_sample.mp4') if cut else (out / f'{v.stem}_subtitled.mp4')); made.append(t)
+        t = fresh((work / f'{stem}_sample.mp4') if cut else (out / f'{stem}_subtitled.mp4')); made.append(t)
         f1, f2 = ('yuv420p10', 'yuv420p10le') if info['ten'] else ('yuv420', 'yuv420p')
-        g += f';[0:v]fps={F},crop={W}:{H}:0:0[b];[b][a]overlay=0:0:format={f1},format={f2}[v]'
+        g += ';' + base_graph(w0, h0, W, H, a.brighten, f'fps={F},') + f';[b][a]overlay=0:0:format={f1},format={f2}[v]'
         enc = ['-c:v', 'libx265', '-x265-params', 'log-level=error', '-tag:v', 'hvc1'] if info['ten'] else ['-c:v', 'libx264']
         cmd += ['-map', '[v]', '-map', '0:a:0?', *enc, '-preset', 'fast', '-crf', '15', *tags, *(['-c:a', 'copy'] if info['audio'] == 'aac' and not cut else ['-c:a', 'aac', '-b:a', '320k']), '-movflags', '+faststart', str(t)]
     if mov:
-        t = fresh(out / f'{v.stem}_Captions.mov'); made.append(t)
+        t = fresh(out / f'{stem}_Captions.mov'); made.append(t)
         cmd += ['-map', '[m]', '-c:v', 'prores_ks', '-profile:v', '4444', '-alpha_bits', '16', '-vendor', 'apl0', *tags, str(t)]
     enc = subprocess.Popen(['ffmpeg', '-nostdin', '-v', 'error', *cut, '-i', str(v), '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', f'{W}x{H}', '-r', str(F), '-i', 'pipe:0', '-filter_complex', g, *cmd], stdin=subprocess.PIPE)
     try:
@@ -256,8 +311,8 @@ def cmd_render(a):
     if enc.wait(): sys.exit('Render failed')
     if not cut:
         tc = lambda x: '%02d:%02d:%02d,%03d' % (x // 3600000, x // 60000 % 60, x // 1000 % 60, x % 1000)
-        t = fresh(out / f'{v.stem}_Captions.srt'); made.append(t)
-        t.write_text('\n'.join(f"{i}\n{tc(round(c['start'] * 1000))} --> {tc(round(c['end'] * 1000))}\n{' '.join(w['word'] for w in c['words'])}\n" for i, c in enumerate(caps, 1)), encoding='utf-8')
+        t = fresh(out / f'{stem}_Captions.srt'); made.append(t)
+        t.write_text('\n'.join(f"{i}\n{tc(round(c['start'] * 1000))} --> {tc(round(min(c['end'], N / fps) * 1000))}\n{' '.join(w['word'] for w in c['words'])}\n" for i, c in enumerate(caps, 1)), encoding='utf-8')
     print(*made, sep='\n')
 
 
@@ -265,9 +320,11 @@ if __name__ == '__main__':
     P = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); S = P.add_subparsers(dest='cmd', required=True)
     p = S.add_parser('align', help=cmd_align.__doc__); p.set_defaults(fn=cmd_align); p.add_argument('video'); p.add_argument('--lyrics', required=True)
     p.add_argument('--start', type=float, default=0, help='align only this part, keeping the rest'); p.add_argument('--end', type=float)
+    p = S.add_parser('carry', help=cmd_carry.__doc__); p.set_defaults(fn=cmd_carry); p.add_argument('video'); p.add_argument('--words', required=True); p.add_argument('--cuts', required=True)
     p = S.add_parser('check', help=cmd_check.__doc__); p.set_defaults(fn=cmd_check); p.add_argument('video')
     p = S.add_parser('render', help=cmd_render.__doc__); p.set_defaults(fn=cmd_render); p.add_argument('video'); p.add_argument('--words')
     p.add_argument('--highlight', choices=['word', 'fill', 'none'], default='word'); p.add_argument('--color', default='#FFD640')
+    p.add_argument('--shape', help='9:16, 4:5 or 1:1, or several with commas; fills the extra space with a blurred copy'); p.add_argument('--brighten', type=float, default=0, metavar='0-1', help='0.2 is slight, 0.35 is gentle')
     p.add_argument('--size', type=int); p.add_argument('--position', type=float); p.add_argument('--font')
     p.add_argument('--bars', default='none', help=f'none, frame, or side:direction pairs such as "{FRAME}"')
     p.add_argument('--bar-ease', choices=['linear', 'out', 'in'], default='linear'); p.add_argument('--bar-size', type=int)

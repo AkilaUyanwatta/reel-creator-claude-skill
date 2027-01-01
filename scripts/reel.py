@@ -210,12 +210,31 @@ def cmd_skim(a):
         if w['dropped'] > w['kept'] / 4: print(f"TRANSCRIPT UNRELIABLE: {w['dropped']} of {w['dropped'] + w['kept']} parts were unusable. Likely singing, music or an unsupported language. Do not pick moments from it.")
     print('READ THESE SHEETS:'); [print(' ', s) for s in sheets]
 
+def crop_sheet(v, d, cfg):
+    """Draw each cut's crop on the full frame: bright inside, dark outside, thin lines marking the edge zone."""
+    from PIL import Image, ImageDraw, ImageEnhance
+    i = probe(v); W, H = cfg.get('width', 1080), cfg.get('height', 1920); part = min(1, i['height'] * W / H / i['width']); shots = []
+    for k, c in enumerate(cfg['cuts'], 1):
+        n = min(8, max(3, round((c['out'] - c['in']) / 2))); mid = min(max(float(c.get('x', .5)), part / 2), 1 - part / 2); l, r = mid - part / 2, mid + part / 2
+        for t, p in grab_at(v, [c['in'] + .05 + (c['out'] - c['in'] - .15) * j / (n - 1) for j in range(n)], d / 'frames'):
+            im = Image.open(p).convert('RGB'); w, h = im.size; box = (round(l * w), 0, round(r * w), h); o = ImageEnhance.Brightness(im).enhance(.3); o.paste(im.crop(box), box[:2]); g = ImageDraw.Draw(o)
+            g.rectangle((box[0], 0, box[2] - 1, h - 1), outline='yellow', width=2)
+            for x in (l + part * .06, r - part * .06): g.line((x * w, 0, x * w, h), fill=(255, 90, 90))
+            q_ = d / 'frames' / f"crop_{cfg['name']}_{k}_{round(t * 1000):09d}.jpg"; o.save(q_); shots.append((t, q_, k))
+    lab = {t: f'cut {k}  {t:.1f}s' for t, _, k in shots}
+    print(f"Crops for {cfg['name']}: no face should touch a red line. READ:", *label_sheets([(t, p) for t, p, _ in shots], d / f"crop_{cfg['name']}.jpg", 6, 8, lab.get, ruler=True))
+
 def cmd_look(a):
     """Close look at chosen parts of a long video: picks.json -> sheets, picture cuts and clean start/end points."""
-    v, out, d = long_dirs(a.video); dur = probe(v)['duration']; picks = load(a.picks); wj = d / 'words.json'
+    if not a.picks and not a.crop: sys.exit('Give --picks or --crop')
+    v, out, d = long_dirs(a.video); dur = probe(v)['duration']
+    for p in a.crop or []: crop_sheet(v, d, load(p))
+    if not a.picks: return
+    picks = load(a.picks); wj = d / 'words.json'
     wd = load(wj) if wj.exists() else {'dropped': 0, 'kept': 0, 'segments': []}; bad = wd['dropped'] > wd['kept'] / 4
-    words = [] if bad else [w for s in wd['segments'] for w in s['words']]
-    if bad: print('Transcript unreliable, so no clean points from it. Get line times another way (see the guide).')
+    ly = out / 'work' / f'{v.stem}.words.json'  # lyrics timed with lyrics.py beat any transcript
+    words = [[w['word'], w['start'], w['end']] for c in load(ly) for w in c['words']] if ly.exists() else [] if bad else [w for s in wd['segments'] for w in s['words']]
+    if bad and not ly.exists(): print('Transcript unreliable, so no clean points from it. Get line times another way (see the guide).')
     for p in picks:
         if not 0 <= p['start'] < p['end'] <= dur + .05: sys.exit(f"{p['name']}: times must be inside the video (0-{dur:.1f})")
         if not re.fullmatch(r'[\w-]+', p['name']): sys.exit(f"Use letters, numbers, - and _ in names: {p['name']}")
@@ -573,5 +592,5 @@ if __name__ == '__main__':
     add('voice', cmd_voice, ('--file', {}), ('--prompt', {}))
     add('captions', cmd_captions, ('--color', {'default': '#FFD640'}), ('--size', {'type': int, 'default': 76}), ('--position', {'type': float, 'default': .70}), ('--no-highlight', {'action': 'store_true'}))
     p = S.add_parser('skim', help=cmd_skim.__doc__); p.add_argument('video'); p.set_defaults(fn=cmd_skim); p.add_argument('--no-speech', action='store_true'); p.add_argument('--prompt')
-    p = S.add_parser('look', help=cmd_look.__doc__); p.add_argument('video'); p.set_defaults(fn=cmd_look); p.add_argument('--picks', required=True)
+    p = S.add_parser('look', help=cmd_look.__doc__); p.add_argument('video'); p.set_defaults(fn=cmd_look); p.add_argument('--picks'); p.add_argument('--crop', nargs='+', metavar='CUTS', help='draw the crop from these cuts.json files')
     a = P.parse_args(); a.fn(a)
