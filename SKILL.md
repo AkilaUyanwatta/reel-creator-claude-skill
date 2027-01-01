@@ -1,6 +1,6 @@
 ---
 name: reel-maker
-description: Make a social media reel, short, vlog or day-in-the-life video from a folder of clips, working step by step with the user and DaVinci Resolve. Covers picking the best moments, building a Resolve timeline, voiceover hints, reading the user's own edit back from Resolve, captions from their recording, and animated captions. Use this whenever the user points to a folder of videos and wants an edit, reel, TikTok, Short, montage or vlog, or asks for voiceover prompts, captions or subtitles for one, or says things like "I put more videos in", "I edited the timeline in Resolve", "I added my voiceover" or "make the captions nicer", even if they don't name the skill.
+description: Make a social media reel, short, vlog or day-in-the-life video from a folder of clips, working step by step with the user and DaVinci Resolve. Covers picking the best moments, building a Resolve timeline, voiceover hints, reading the user's own edit back from Resolve, captions from their recording, animated captions, and subtitling one finished video from lyrics or a script in any language, with optional progress bars. Use this whenever the user points to a folder of videos and wants an edit, reel, TikTok, Short, montage or vlog, or asks for voiceover prompts, captions, subtitles, lyrics or a progress bar for one, or says things like "I put more videos in", "I edited the timeline in Resolve", "I added my voiceover" or "make the captions nicer", even if they don't name the skill.
 ---
 
 # Reel maker
@@ -9,7 +9,7 @@ You and the user make the video together. You do the slow work (watching everyth
 
 ## Tool
 
-One script does all the mechanical work:
+One script does the mechanical work (a second one, `lyrics.py`, handles a single finished video; see "Subtitle a finished video"):
 
 ```bash
 R="$HOME/.claude/skills/reel-maker/scripts/reel.py"
@@ -33,6 +33,7 @@ Needs macOS on Apple silicon, `ffmpeg`, `uv` and `mlx-whisper`. If one is missin
 
 People come back days later and mid-way. Look in `<footage>/reel/` first, then join at the right step:
 
+- One finished video plus its lyrics or script → "Subtitle a finished video", skip the steps
 - New folder → step 1
 - "I put more videos" → step 1 (`scan` only looks at new clips), then update the existing `cuts.json`
 - "I edited it in Resolve" → step 4
@@ -113,6 +114,37 @@ Timings are matched automatically. `skip` ignores a stretch, such as a repeated 
 Explain adding the animated version: Resolve subtitles can't do this, so it's a transparent video. Put the `.mov` on a new track **above everything**, starting at the very beginning, and turn off the subtitle track. If the edges look wrong, set Clip Attributes > alpha to **Straight**. The words are baked in, so if cuts or voice move, they save and you make a new one.
 
 Before they export, remind them of anything still open: join fixes, privacy, hints track removed, music level under the voice.
+
+## Subtitle a finished video
+
+For one exported video when the user already has the words (a song, a scripted piece). No Resolve project needed, and any frame size works.
+
+```bash
+S="$HOME/.claude/skills/reel-maker/scripts/lyrics.py"
+uv run --no-project --python 3.11 --with torch==2.6.0 --with torchaudio==2.6.0 --with 'numpy<2.3' python -I "$S" align "<video>" --lyrics lines.json
+uv run --no-project --with pillow --with pyobjc-framework-Quartz --with pyobjc-framework-CoreText python -I "$S" render "<video>" [options]
+```
+
+1. **Look first.** Sample frames to see who sings when, and where faces and logos sit.
+2. **Write `lines.json`**, one short phrase per caption, 2–4 words for songs. Keep the user's words exactly. Anything not in Latin letters needs `latin`, a sound-alike spelling with the same number of words. Write long vowels double:
+
+   ```json
+   [{"text": "ආයුබෝවන් ලංකා", "latin": "aayuboowan lankaa"}, "Plain English line"]
+   ```
+3. **`align`** matches the words to the sound. Don't use Whisper for this: on singing, and on languages like Sinhala, it loops or invents words. The first run downloads a model of about 1.2 GB, so ask first. It lists its least certain words and any stretch without lyrics. Leave wordless singing uncaptioned, and tell the user. Times are in `reel/work/<video>.words.json` and can be edited by hand.
+4. **`render --test`** makes stills only. Read them, then agree on the style before a full render. `--sample 12` renders 5 seconds from 0:12 when movement matters. Full renders never replace older ones, so skipping this fills the folder with versions.
+5. **`render`** makes the subtitled video, a transparent overlay for Resolve and an `.srt`. Sound is copied untouched when it's AAC. For HDR it makes only the overlay and `.srt`. Check frames of the result, not just the stills.
+
+| Option | Choices |
+|---|---|
+| `--highlight` | `word` (default: the whole word changes color), `fill` (color sweeps across like karaoke), `none` |
+| `--bars` | `none` (default), `frame` (grows from two corners into a full border), or pairs like `bottom:right,top:left,left:up,right:down`. The direction is where the fill travels |
+| `--bar-ease` | `linear`, `out` (fast, then slow), `in` (slow, then fast) |
+| Others | `--color`, `--size`, `--position`, `--font` (PostScript name), `--bar-size`, `--no-overlay` |
+
+- People often say "ease in" for fast-then-slow. Follow their description, not the term.
+- A 4:5 video cropped to fill a tall screen loses its sides, including side bars and the ends of top and bottom bars. Say so before they post.
+- You can't hear the match. Ask them to watch held notes, where timing is least certain.
 
 ## How to talk to them
 - Lead with what's ready and what to do next. Give one `open "<preview>"` command.

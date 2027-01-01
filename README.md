@@ -17,6 +17,16 @@ Claude looks through the footage, builds timelines and times the text. You make 
 
 You can stop at any step and pick it up again later.
 
+## Subtitle a finished video
+
+Already have an exported video and its lyrics or script? Give Claude both. It matches your words to the sound, then makes:
+
+- the video with subtitles, ready to post
+- a transparent overlay for Resolve
+- an `.srt` file
+
+It works with singing, any frame size, and scripts such as Sinhala, Tamil, Hindi and Arabic. Words can change color or fill as they're sung, and progress bars can run along any edge.
+
 ## Requirements
 
 - A Mac with Apple silicon
@@ -29,7 +39,7 @@ brew install ffmpeg uv
 uv tool install mlx-whisper
 ```
 
-The speech model (about 1.5 GB) downloads the first time it's used.
+The speech model (about 1.5 GB) downloads the first time it's used. Subtitling from lyrics uses a different one (about 1.2 GB), also downloaded once. That model, Meta's MMS aligner, is licensed for non-commercial use (CC BY-NC 4.0), so check its terms before using it for paid work.
 
 ## Install
 
@@ -37,7 +47,7 @@ The speech model (about 1.5 GB) downloads the first time it's used.
 git clone https://github.com/AkilaUyanwatta/reel-creator-claude-skill ~/.claude/skills/reel-maker
 ```
 
-Keep the folder name `reel-maker`, because the skill looks for its script there.
+Keep the folder name `reel-maker`, because the skill looks for its scripts there.
 
 ## Use
 
@@ -51,6 +61,8 @@ Later on, say things like:
 - "I edited the timeline in Resolve"
 - "I added my voiceover, make the captions"
 - "Make the captions nicer"
+- "Add these lyrics to this video"
+- "Add a progress bar along the bottom"
 
 Everything it makes goes in a `reel` folder next to your videos.
 
