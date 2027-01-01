@@ -2,6 +2,7 @@
 
 align  <video> --lyrics lines.json   word timings, by matching the known text to the audio
 render <video>                       subtitled video, transparent overlay (.mov) and .srt
+check  <video>                       is a finished video ready to post: size, frame rate, light, slow start
 Run with no options for the style the user is likely to want; see --help for the rest.
 """
 import argparse, json, re, subprocess, sys, unicodedata
@@ -35,6 +36,29 @@ def probe(v):
     F = Fraction(s['avg_frame_rate'] if s.get('avg_frame_rate', '0/0') != '0/0' else s['r_frame_rate'])
     return dict(w=w - w % 2, h=h - h % 2, fps=F, n=round(float(s.get('duration') or d['format']['duration']) * F), audio=a and a['codec_name'],
                 ten='10' in s.get('pix_fmt', ''), hdr=s.get('color_transfer') in ('smpte2084', 'arib-std-b67'))
+
+
+# ---------- check
+
+def cmd_check(a):
+    """Flag low resolution, low frame rate, dark picture or a silent start. Only reads the video."""
+    v = Path(a.video).expanduser().resolve()
+    if not v.is_file(): sys.exit(f'No such video: {v}')
+    i = probe(v); fps = float(i['fps']); warn = []
+    print(f"{i['w']}x{i['h']}, {fps:.2f} fps, {i['n'] / fps:.1f}s, sound: {i['audio'] or 'none'}")
+    if min(i['w'], i['h']) < 720: warn.append('Under 720p: export larger from the original footage. Enlarging this file adds no detail.')
+    if fps < 29.9: warn.append('Under 30 fps: film and export at 30 next time. Do not convert this file, repeated frames look jerky.')
+    if i['hdr']: print('HDR: brightness not measured')
+    else:
+        r = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(v), '-an', '-vf', 'fps=2,scale=64:64,format=gray', '-f', 'rawvideo', '-'], check=True, capture_output=True).stdout
+        m = sorted(sum(r[k:k + 4096]) / 4096 / 2.55 for k in range(0, len(r) - 4095, 4096)); mid = m[len(m) // 2] if m else 0
+        print(f'Typical brightness: {mid:.0f}%')
+        if mid < 20: warn.append('Dark picture: look at the frames. Fine if it is a mood and faces are clear, otherwise brighten it in the edit.')
+    if i['audio']:
+        e = subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-t', '10', '-i', str(v), '-vn', '-af', 'silencedetect=-45dB:0.5', '-f', 'null', '-'], check=True, capture_output=True, text=True).stderr
+        s = re.search(r'silence_start: (-?[\d.]+)', e); q = re.search(r'silence_end: ([\d.]+)', e)
+        if s and float(s[1]) < .1: warn.append(f"Silent start: first sound at {float(q[1]):.1f}s." if q else 'Silent start: no sound in the first 10 seconds.')
+    print(*(f'- {w}' for w in warn), sep='\n') if warn else print('Nothing to flag')
 
 
 # ---------- align
@@ -241,6 +265,7 @@ if __name__ == '__main__':
     P = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); S = P.add_subparsers(dest='cmd', required=True)
     p = S.add_parser('align', help=cmd_align.__doc__); p.set_defaults(fn=cmd_align); p.add_argument('video'); p.add_argument('--lyrics', required=True)
     p.add_argument('--start', type=float, default=0, help='align only this part, keeping the rest'); p.add_argument('--end', type=float)
+    p = S.add_parser('check', help=cmd_check.__doc__); p.set_defaults(fn=cmd_check); p.add_argument('video')
     p = S.add_parser('render', help=cmd_render.__doc__); p.set_defaults(fn=cmd_render); p.add_argument('video'); p.add_argument('--words')
     p.add_argument('--highlight', choices=['word', 'fill', 'none'], default='word'); p.add_argument('--color', default='#FFD640')
     p.add_argument('--size', type=int); p.add_argument('--position', type=float); p.add_argument('--font')

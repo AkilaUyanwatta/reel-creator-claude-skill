@@ -17,6 +17,8 @@ Claude looks through the footage, builds timelines and times the text. You make 
 
 You can stop at any step and pick it up again later.
 
+Before you post, it also checks the export (size, frame rate, light, slow start) and suggests captions, hashtags and a location for you to confirm. It can't see what's trending.
+
 ## Subtitle a finished video
 
 Already have an exported video and its lyrics or script? Give Claude both. It matches your words to the sound, then makes:
@@ -63,6 +65,7 @@ Later on, say things like:
 - "Make the captions nicer"
 - "Add these lyrics to this video"
 - "Add a progress bar along the bottom"
+- "Is this ready to post? Write me a caption"
 
 Everything it makes goes in a `reel` folder next to your videos.
 

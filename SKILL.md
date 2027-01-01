@@ -59,7 +59,7 @@ Show a table: number, clip, in–out, what happens, why. Then:
 Ask for a yes or changes. If they say "just do it", go ahead with your picks and don't ask again.
 
 Pacing that has worked:
-- Hook in the first 2 seconds, ideally with the user's face.
+- Hook in the first 2 seconds, ideally with the user's face: something funny, relatable or unexpected. Suggest 2 or 3 different openings from the footage, say what each one promises, and let the user pick.
 - Actions (packing, doors, trains): 1.2–2 s.
 - **The scenes the video is really about** (lights, views, food, events): 2.5–4 s. Cutting these as fast as everything else makes them feel rushed, which is the easiest mistake to make here.
 - Cut on movement, and end on something final, like lights going out.
@@ -145,6 +145,27 @@ uv run --no-project --with pillow --with pyobjc-framework-Quartz --with pyobjc-f
 - People often say "ease in" for fast-then-slow. Follow their description, not the term.
 - A 4:5 video cropped to fill a tall screen loses its sides, including side bars and the ends of top and bottom bars. Say so before they post.
 - You can't hear the match. Ask them to watch held notes, where timing is least certain.
+
+## Before they post
+
+Do this once the video is final, for both reels and single videos. Keep it short, and skip what they've already settled.
+
+1. **Check the export.** This only reads the file:
+
+   ```bash
+   uv run --no-project python -I "$HOME/.claude/skills/reel-maker/scripts/lyrics.py" check "<exported video>"
+   ```
+
+   It flags anything under 720p or 30 fps, a dark picture and a silent start. Pass on what matters and how to fix it. Never convert 24 or 25 fps to 30 yourself: it repeats frames and makes movement jerky. If the footage was filmed at 30 or more, they can export again at that rate.
+2. **Check the opening.** Look at the first 3 seconds. If nothing happens until later, say when it does and suggest a trim. Trimming moves everything after it, so captions and bars need a new render.
+3. **Offer a post kit:**
+   - 2 or 3 captions in their voice and language. Relate them to the video, and end at least one with an easy question to answer.
+   - 3 to 5 specific hashtags, with the main keywords also in the caption text. For an event, name it and suggest posting soon.
+   - A location to tag, only if they confirm it. Never guess one from the pictures, and don't suggest a home or anywhere private.
+   - Credits to confirm, such as the original artist or people who appear. Ask for names and handles, don't guess.
+
+   You can't see what's trending, so say so and don't claim a hashtag or sound is.
+4. **Audio.** Trending sounds are best added in the app when posting, kept low under any voice. For a music performance, keep their own sound.
 
 ## How to talk to them
 - Lead with what's ready and what to do next. Give one `open "<preview>"` command.
