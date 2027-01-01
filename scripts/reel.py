@@ -7,6 +7,7 @@ Source footage and the Resolve library are only ever read.
 """
 import argparse, difflib, hashlib, json, re, sqlite3, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from pathlib import Path
 from xml.sax.saxutils import quoteattr as q
 
@@ -48,6 +49,17 @@ def probe(f):
         a, b = v['avg_frame_rate'].split('/')
         r.update(width=w, height=h, fps=round(int(a) / max(1, int(b)), 2), hdr=v.get('color_transfer') in ('arib-std-b67', 'smpte2084'))
     return r
+
+def start_tc(f):
+    """Start timecode in seconds. Cameras and Resolve exports often begin at 01:00:00:00, and Resolve matches clips by it."""
+    d = json.loads(run(['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', f], capture_output=True, text=True).stdout)['streams']
+    t = next((s['tags']['timecode'] for s in d if s.get('tags', {}).get('timecode')), None)
+    v = next(s for s in d if s['codec_type'] == 'video'); r = Fraction(v['r_frame_rate'])
+    m = t and re.fullmatch(r'(\d+):(\d+):(\d+)([:;.])(\d+)', t)
+    if not m: return Fraction(0)
+    h, mi, s, x = (int(m[i]) for i in (1, 2, 3, 5)); n = round(r); k = (h * 3600 + mi * 60 + s) * n + x
+    if m[4] != ':' and n in (30, 60): mins = h * 60 + mi; k -= n // 15 * (mins - mins // 10)  # drop-frame
+    return k / r
 
 def font(size, heavy=True):
     from PIL import ImageFont
@@ -116,6 +128,112 @@ def cmd_scan(a):
     print('\nREAD THESE SHEETS:'); [print(' ', s) for s in sheets]
 
 
+# ---------- one long video: skim all of it, then look closely at the picks ----------
+def long_dirs(video):
+    v = Path(video).expanduser().resolve()
+    if not v.is_file(): sys.exit(f'No such video: {v}')
+    _, out, work = dirs(v.parent); d = work / 'long' / v.stem
+    mark = d / 'source.json'; now = {'size': v.stat().st_size}
+    if mark.exists() and load(mark) != now: sys.exit(f'{v.name} changed since it was skimmed. Move {d} away and run skim again.')
+    d.mkdir(parents=True, exist_ok=True); save(mark, now)
+    return v, out, d
+
+def clock(x): x = int(x); return f'{x // 3600}:{x // 60 % 60:02d}:{x % 60:02d}' if x >= 3600 else f'{x // 60}:{x % 60:02d}'
+
+def grab_at(v, times, d, width=320):
+    """One small frame per time. Seeks straight to each, so a two-hour file is as quick as a short one."""
+    d.mkdir(parents=True, exist_ok=True)
+    def one(t):
+        p = d / f'{round(t * 1000):09d}.jpg'
+        if not p.exists(): ff('-ss', f'{t:.3f}', '-i', v, '-frames:v', 1, '-vf', f'scale={width}:-2', '-q:v', 3, '-update', 1, p)
+        return t, p
+    with ThreadPoolExecutor(4) as e: return [(t, p) for t, p in e.map(one, times) if p.exists()]
+
+def label_sheets(shots, dest, cols, rows, label, ruler=False):
+    from PIL import Image, ImageDraw
+    if not shots: return []
+    w0, h0 = Image.open(shots[0][1]).size; W = 1900 // cols; h = round((W - 4) * h0 / w0); H = h + (28 if ruler else 16); made = []
+    for p in range(0, len(shots), cols * rows):
+        part = shots[p:p + cols * rows]; im = Image.new('RGB', (cols * W, -(-len(part) // cols) * H), 'white'); d = ImageDraw.Draw(im)
+        for k, (t, g) in enumerate(part):
+            x, y = k % cols * W, k // cols * H; im.paste(Image.open(g).resize((W - 4, h)), (x, y + 14)); d.text((x + 2, y + 1), label(t), fill='black')
+            if ruler:
+                for j in range(1, 10): c = x + (W - 4) * j / 10; d.line((c, y + 14 + h, c, y + 18 + h), fill='black'); d.text((c - 6, y + 17 + h), f'.{j}', fill='black')
+        q_ = dest.with_name(f'{dest.stem}_{p // (cols * rows) + 1:02d}.jpg'); im.save(q_, quality=85); made.append(q_)
+    return made
+
+def cmd_skim(a):
+    """Quick pass over one long video: spaced frames, transcript, loud moments and pauses."""
+    v, out, d = long_dirs(a.video); i = probe(v); dur = i['duration']; wav = d / 'audio.wav'; wj = d / 'words.json'
+    step = max(2, dur / 240); times = [step * (k + .5) for k in range(int(dur / step))]
+    if i['audio'] and not wav.exists():
+        t = d / 'audio.tmp.wav'; ff('-i', v, '-map', '0:a:0', '-vn', '-ac', 1, '-ar', 16000, t); t.rename(wav)
+
+    def speech():
+        if a.no_speech or not i['audio']: return
+        raw = d / 'transcripts.json'; segs = (load(raw) if raw.exists() and not a.prompt else transcribe([wav], d, a.prompt))[wav.name]['segments']
+        # repetition alone is fine, since real talks repeat themselves; repetition plus doubt is usually invented
+        good = [s for s in segs if s['avg_logprob'] > -1 and (s['compression_ratio'] < 2.4 or s['avg_logprob'] > -.4) and re.search(r'\w', s['text'])]
+        save(wj, {'dropped': len(segs) - len(good), 'kept': len(good), 'segments': [{'start': s['start'], 'end': s['end'], 'text': s['text'].strip(), 'words': [[w['word'].strip(), round(w['start'], 2), round(w['end'], 2)] for w in s.get('words', [])]} for s in good]})
+    def level():
+        if not i['audio']: return []
+        r = run(['ffmpeg', '-nostdin', '-v', 'error', '-i', wav, '-af', 'asetnsamples=16000,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-', '-f', 'null', '-'], capture_output=True, text=True).stdout
+        return [max(-90., float(x)) if x not in ('-inf', 'nan') else -90. for x in re.findall(r'RMS_level=(\S+)', r)]
+    def quiet():
+        if not i['audio']: return []
+        r = run(['ffmpeg', '-nostdin', '-hide_banner', '-i', wav, '-af', 'silencedetect=-38dB:1', '-f', 'null', '-'], capture_output=True, text=True).stderr
+        return [(float(e) - float(n), float(e)) for e, n in re.findall(r'silence_end: ([\d.]+) \| silence_duration: ([\d.]+)', r)]
+    with ThreadPoolExecutor(4) as e:
+        jobs = [e.submit(f) for f in (speech, level, quiet)]; shots = grab_at(v, times, d / 'frames'); _, lv, gaps = (j.result() for j in jobs)
+    sheets = label_sheets(shots, d / 'skim.jpg', 10, 6, clock)
+
+    print(f"{v.name}  {clock(dur)}  {i['width']}x{i['height']}  {i['fps']}fps{'  HDR' if i['hdr'] else ''}  one frame every {step:.1f}s")
+    if lv:
+        s3 = [sum(lv[max(0, k - 1):k + 2]) / len(lv[max(0, k - 1):k + 2]) for k in range(len(lv))]; rise = []
+        for k, x in enumerate(s3): near = sorted(s3[max(0, k - 30):k + 31]); rise.append((x - near[len(near) // 2], k))
+        top = []
+        for r, k in sorted(rise, reverse=True):
+            if r < 4 or len(top) == 15: break
+            if all(abs(k - j) > 10 for j, _ in top): top.append((k, r))
+        print('Louder than what surrounds it (laughter, applause, a chorus, or just a bump):', ', '.join(f'{clock(k)} (+{r:.0f} dB)' for k, r in sorted(top)) or 'none')
+        big = sorted(sorted(gaps, key=lambda g: g[0] - g[1])[:30]); print('Pauses over 1s:', ', '.join(f'{clock(s)}-{clock(e)}' for s, e in big) or 'none')
+    if wj.exists():
+        w = load(wj); txt = d / 'transcript.txt'; txt.write_text('\n'.join(f"[{clock(s['start'])}] {s['text']}" for s in w['segments']), encoding='utf-8')
+        print(f"READ: {txt}  ({sum(len(s['text'].split()) for s in w['segments'])} words)")
+        if w['dropped'] > w['kept'] / 4: print(f"TRANSCRIPT UNRELIABLE: {w['dropped']} of {w['dropped'] + w['kept']} parts were unusable. Likely singing, music or an unsupported language. Do not pick moments from it.")
+    print('READ THESE SHEETS:'); [print(' ', s) for s in sheets]
+
+def cmd_look(a):
+    """Close look at chosen parts of a long video: picks.json -> sheets, picture cuts and clean start/end points."""
+    v, out, d = long_dirs(a.video); dur = probe(v)['duration']; picks = load(a.picks); wj = d / 'words.json'
+    wd = load(wj) if wj.exists() else {'dropped': 0, 'kept': 0, 'segments': []}; bad = wd['dropped'] > wd['kept'] / 4
+    words = [] if bad else [w for s in wd['segments'] for w in s['words']]
+    if bad: print('Transcript unreliable, so no clean points from it. Get line times another way (see the guide).')
+    for p in picks:
+        if not 0 <= p['start'] < p['end'] <= dur + .05: sys.exit(f"{p['name']}: times must be inside the video (0-{dur:.1f})")
+        if not re.fullmatch(r'[\w-]+', p['name']): sys.exit(f"Use letters, numbers, - and _ in names: {p['name']}")
+    def one(p):
+        s, e = max(0, p['start'] - 2), min(dur, p['end'] + 2); n = e - s; step = max(.5, n / 60)
+        r = run(['ffmpeg', '-nostdin', '-hide_banner', '-hwaccel', 'videotoolbox', '-ss', f'{s:.3f}', '-t', f'{n:.3f}', '-i', v, '-an', '-vf', "scale=160:-2,select='gte(scene,0)',metadata=print:file=-", '-f', 'null', '-'], capture_output=True, text=True).stdout
+        sc = [(s + float(t), float(x)) for t, x in re.findall(r'pts_time:([\d.]+).*?scene_score=([\d.]+)', r, re.S)]; cuts = []
+        for k, (t, x) in enumerate(sc):  # compare with neighbours, because a switch in a dark scene scores low
+            near = sorted(y for j, (_, y) in enumerate(sc[max(0, k - 12):k + 13], max(0, k - 12)) if j != k)
+            if k and near and x > .03 and x > 4 * near[int(len(near) * .8)]: cuts.append(t)
+        shots = grab_at(v, [s + step * k for k in range(int(n / step)) if s + step * k < dur - .1], d / 'frames')
+        return p, cuts, label_sheets(shots, d / f"look_{p['name']}.jpg", 8 if probe(v)['width'] > probe(v)['height'] else 12, 8, lambda t: f'{t:.1f}s', ruler=True)
+    with ThreadPoolExecutor(2) as ex: res = list(ex.map(one, picks))
+    for p, cuts, sheets in res:
+        print(f"\n== {p['name']}  {p['start']:.1f}-{p['end']:.1f}  ({p['end'] - p['start']:.1f}s)")
+        print('Picture changes at:', ', '.join(f'{c:.2f}' for c in cuts) or 'none (one continuous shot)')
+        for tag, at in (('start', p['start']), ('end', p['end'])):
+            near = [(w, x, y) for w, x, y in words if at - 4 < x < at + 4]
+            if near: print(f'Words near the {tag}:', ' '.join(f'{x:.2f}:{w}' for w, x, y in near))
+            # a clean point sits in a gap between words
+            g = [(y, words[k + 1][1]) for k, (_, _, y) in enumerate(words[:-1]) if words[k + 1][1] - y > .25 and at - 6 < y < at + 6]
+            if g: print(f'  gaps for a clean {tag}:', ', '.join(f'{x:.2f}-{y:.2f}' for x, y in g))
+        for s in sheets: print('READ:', s)
+
+
 # ---------- transcription (one model load for every file) ----------
 def transcribe(files, work, prompt=None):
     if not files: return {}
@@ -123,6 +241,8 @@ def transcribe(files, work, prompt=None):
     py = tools / 'mlx-whisper/bin/python'
     if not py.exists(): sys.exit('Whisper is missing. With the user\'s OK: uv tool install mlx-whisper  (free, ~1.5 GB model on first run)')
     dest = work / 'transcripts.json'
+    hub = Path.home() / '.cache/huggingface/hub' / f"models--{MODEL.replace('/', '--')}"
+    if not any(hub.glob('snapshots/*/*.safetensors')): print('The speech model is not on this Mac (or was cleared from its cache). Downloading about 1.6 GB first, which can take several minutes.', flush=True)
     code = ("import sys,json,mlx_whisper\n"
             "o,m,p=sys.argv[1:4];r={}\n"
             "for f in sys.argv[4:]:\n"
@@ -143,24 +263,25 @@ def frames_of(cfg):
         r.append((c, s, n, t)); t += n
     return r, t
 
-def base_video(src, work, cfg):
+def base_video(src, work, cfg, PH=PH):
     """Preview-size picture + original sound. Segments are cached, so re-renders are quick."""
     F = cfg['fps']; rows, total = frames_of(cfg)
 
     def seg(row):
         c, s, n, _ = row
         if not c.get('file'):
-            key = f'gap{n}_{F}'; p = work / f'seg/{key}.mov'
+            key = f'gap{n}_{F}' + (f'_{PH}' if PH != 1280 else ''); p = work / f'seg/{key}.mov'
             if not p.exists():
                 ff('-f', 'lavfi', '-i', f'color=black:s={PW}x{PH}:r={F}', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-frames:v', n, '-t', n / F, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16le', p)
             return p
-        f = src / c['file']; key = hashlib.sha1(f"{f}{f.stat().st_size}{s}{n}{F}{PW}".encode()).hexdigest()[:16]
+        f = src / c['file']; x = c.get('x'); key = hashlib.sha1(f"{f}{f.stat().st_size}{s}{n}{F}{PW}{'' if x is None else x}{'' if PH == 1280 else f'h{PH}'}".encode()).hexdigest()[:16]
         p = work / f'seg/{key}.mov'
         if p.exists(): return p
         tmp = p.with_suffix('.tmp.mov'); aud = probe(f)['audio']
+        pan = f"'max(0,min(iw-ow,iw*{.5 if x is None else float(x)}-ow/2))':(ih-oh)/2"
         ff('-hwaccel', 'videotoolbox', '-ss', f'{s / F:.4f}', '-i', f, *([] if aud else ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']),
            '-map', '0:v:0', '-map', '0:a:0' if aud else '1:a:0',
-           '-vf', f'fps={F}:start_time=0,scale={PW}:{PH}:force_original_aspect_ratio=increase,crop={PW}:{PH},setsar=1,tpad=stop_mode=clone:stop=5,format=yuv420p',
+           '-vf', f'fps={F}:start_time=0,scale={PW}:{PH}:force_original_aspect_ratio=increase,crop={PW}:{PH}:{pan},setsar=1,tpad=stop_mode=clone:stop=5,format=yuv420p',
            '-af', f'aresample=48000,aformat=channel_layouts=stereo,apad,atrim=end_sample={round(n * 48000 / F)}',
            '-frames:v', n, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', 15, '-c:a', 'pcm_s16le', tmp)
         tmp.rename(p); return p
@@ -169,21 +290,32 @@ def base_video(src, work, cfg):
     return lst, total
 
 def cmd_build(a):
-    """cuts.json -> FCPXML timeline for Resolve, preview video and a check sheet."""
-    src, out, work = dirs(a.folder); cfg = load(a.cuts or work / 'cuts.json'); F = cfg['fps']
+    """cuts.json -> FCPXML timeline for Resolve, preview video and a check sheet. Several --cuts files make several reels."""
+    src, out, work = dirs(a.folder)
+    for p in a.cuts or [None]:
+        cfg = load(p or work / 'cuts.json')
+        if p: print(f"\n=== {cfg['name']}")
+        build_one(src, out, work, cfg, work / (f"check_{cfg['name']}.jpg" if p else 'check.jpg'))
+
+def build_one(src, out, work, cfg, check):
+    F = cfg['fps']
     W, H = cfg.get('width', 1080), cfg.get('height', 1920)
-    rows, total = frames_of(cfg); assets, clips, fmts = {}, [], {}
+    rows, total = frames_of(cfg); assets, clips, fmts = {}, [], {}; sec = lambda x: f'{x.numerator}/{x.denominator}s' if x else '0s'
     for k, (c, s, n, t) in enumerate(rows, 1):
         f = src / c['file']
         if f.name not in assets:
             i = probe(f); wh = (i['width'], i['height']); fmts.setdefault(wh, f'f{len(fmts) + 1}')
-            assets[f.name] = (f'a{len(assets) + 1}', f, int(i['duration'] * F), i, fmts[wh])
+            i['tc'] = start_tc(f); assets[f.name] = (f'a{len(assets) + 1}', f, int(i['duration'] * F), i, fmts[wh])
         aid, _, avail, i, fmt = assets[f.name]
         if s + n > avail: sys.exit(f"Cut {k} runs past the end of {f.name}: out={c['out']}, clip is {avail / F:.2f}s")
         fit = '' if i['height'] * W >= i['width'] * H * .95 else '<adjust-conform type="fill"/>'
-        clips.append(f'<asset-clip ref="{aid}" name={q(f.name)} offset="{t}/{F}s" start="{s}/{F}s" duration="{n}/{F}s" format="{fmt}" tcFormat="NDF">{fit}'
-                     f'<marker start="{s}/{F}s" duration="1/{F}s" value={q(str(k) + ". " + c.get("note", ""))}/></asset-clip>')
-    ax = [f'<asset id="{i}" name={q(f.name)} start="0s" duration="{d}/{F}s" hasVideo="1" format="{fm}"' + (' hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000"' if p['audio'] else '')
+        if fit and c.get('x') is not None:  # move the crop onto the subject; position is a percentage of frame height
+            sw = H * i['width'] / i['height']; mid = min(max(float(c['x']) * sw, W / 2), sw - W / 2)
+            fit += f'<adjust-transform position="{(sw / 2 - mid) / H * 100:.3f} 0"/>'
+        at = sec(i['tc'] + Fraction(s, F)) if i['tc'] else f'{s}/{F}s'
+        clips.append(f'<asset-clip ref="{aid}" name={q(f.name)} offset="{t}/{F}s" start="{at}" duration="{n}/{F}s" format="{fmt}" tcFormat="NDF">{fit}'
+                     f'<marker start="{at}" duration="1/{F}s" value={q(str(k) + ". " + c.get("note", ""))}/></asset-clip>')
+    ax = [f'<asset id="{i}" name={q(f.name)} start="' + sec(p['tc']) + f'" duration="{d}/{F}s" hasVideo="1" format="{fm}"' + (' hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000"' if p['audio'] else '')
           + f'><media-rep kind="original-media" src={q(f.as_uri())}/></asset>' for i, f, d, p, fm in assets.values()]
     fx = [f'<format id="{i}" name="FFVideoFormatRateUndefined" frameDuration="1/{F}s" width="{w}" height="{h}"/>' for (w, h), i in fmts.items()]
     nl = '\n'
@@ -196,17 +328,17 @@ def cmd_build(a):
 {nl.join(clips)}
 </spine></sequence></project></event></library></fcpxml>
 ''')
-    lst, _ = base_video(src, work, cfg); pv = fresh(out / f"{cfg['name']}_preview.mp4")
+    lst, _ = base_video(src, work, cfg, round(PW * H / W / 2) * 2); pv = fresh(out / f"{cfg['name']}_preview.mp4")
     ff('-f', 'concat', '-safe', 0, '-i', lst, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', 20, '-c:a', 'aac', '-movflags', '+faststart', pv)
-    frames_sheet(pv, [x for _, _, n, t in rows for x in (t + 1, t + n // 2, t + max(0, n - 2))], work / 'check.jpg', 15, 124)
+    frames_sheet(pv, [x for _, _, n, t in rows for x in (t + 1, t + n // 2, t + max(0, n - 2))], check, 15, 124)
     print(f'{len(rows)} cuts, {total / F:.1f}s')
     for k, (c, s, n, t) in enumerate(rows, 1): print(f"{k:3d}  {t / F:5.1f}-{(t + n) / F:5.1f}  {n / F:.1f}s  {c['file']}  {c.get('note', '')}")
     used = {c['file'] for c in cfg['cuts']}
-    skipped = sorted(f.name for f in src.iterdir() if f.suffix.lower() in VIDEO and f.name not in used)
+    skipped = sorted(f.name for f in src.iterdir() if f.suffix.lower() in VIDEO and f.name not in used and not f.name.startswith('.'))
     print(f'\nNOT USED ({len(skipped)}) - tell the user:', ', '.join(skipped) or 'none')
     odd = [f'{f.name} ({p["fps"]} fps)' for _, f, _, p, _ in assets.values() if abs(p['fps'] - F) > .2]
     if odd: print('Uneven frame rate, cuts may shift slightly in Resolve:', ', '.join(odd))
-    print(f'\n{xml}\n{pv}\nCHECK: {work / "check.jpg"} (first, middle, last frame of each cut)')
+    print(f'\n{xml}\n{pv}\nCHECK: {check} (first, middle, last frame of each cut)')
 
 
 # ---------- read the user's edit back from Resolve ----------
@@ -411,9 +543,11 @@ if __name__ == '__main__':
         p = S.add_parser(name, help=(fn.__doc__ or '').split('\n')[0]); p.add_argument('folder'); p.set_defaults(fn=fn)
         for o, k in opts: p.add_argument(o, **k)
     add('scan', cmd_scan, ('--no-speech', {'action': 'store_true'}))
-    add('build', cmd_build, ('--cuts', {}))
+    add('build', cmd_build, ('--cuts', {'nargs': '+'}))
     add('resolve', cmd_resolve, ('--project', {}), ('--timeline', {}))
     add('hints', cmd_hints, ('--cuts', {}))
     add('voice', cmd_voice, ('--file', {}), ('--prompt', {}))
     add('captions', cmd_captions, ('--color', {'default': '#FFD640'}), ('--size', {'type': int, 'default': 76}), ('--position', {'type': float, 'default': .70}), ('--no-highlight', {'action': 'store_true'}))
+    p = S.add_parser('skim', help=cmd_skim.__doc__); p.add_argument('video'); p.set_defaults(fn=cmd_skim); p.add_argument('--no-speech', action='store_true'); p.add_argument('--prompt')
+    p = S.add_parser('look', help=cmd_look.__doc__); p.add_argument('video'); p.set_defaults(fn=cmd_look); p.add_argument('--picks', required=True)
     a = P.parse_args(); a.fn(a)

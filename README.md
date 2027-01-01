@@ -1,6 +1,6 @@
 # reel-maker
 
-A [Claude Code](https://claude.com/claude-code) skill for turning a folder of clips into a reel, Short or vlog, step by step, finishing in DaVinci Resolve.
+A [Claude Code](https://claude.com/claude-code) skill for making reels, Shorts and vlogs step by step, finishing in DaVinci Resolve. Start from a folder of clips, one long video, or a finished video that needs subtitles.
 
 Claude looks through the footage, builds timelines and times the text. You make the choices and do the final edit.
 
@@ -18,6 +18,12 @@ Claude looks through the footage, builds timelines and times the text. You make 
 You can stop at any step and pick it up again later.
 
 Before you post, it also checks the export (size, frame rate, light, slow start) and suggests captions, hashtags and a location for you to confirm. It can't see what's trending.
+
+## Turn a long video into several reels
+
+Give Claude one long recording, such as a podcast, interview, talk or performance. It skims the whole thing, suggests moments that work on their own, looks closely at the ones you pick, and builds a vertical Resolve timeline and preview for each.
+
+It works best with clear speech. For music, or languages the transcription handles badly, give it a list of songs or topics with rough times. The vertical crop stays where it's set and doesn't follow movement.
 
 ## Subtitle a finished video
 
@@ -63,6 +69,7 @@ Later on, say things like:
 - "I edited the timeline in Resolve"
 - "I added my voiceover, make the captions"
 - "Make the captions nicer"
+- "Find the best parts of this podcast and make 5 reels"
 - "Add these lyrics to this video"
 - "Add a progress bar along the bottom"
 - "Is this ready to post? Write me a caption"
